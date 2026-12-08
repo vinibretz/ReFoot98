@@ -18,6 +18,37 @@ As versões até a 0.2.6 estão descritas nas [releases do GitHub](https://githu
 
 ### Interno
 
+## [0.2.12] - 2026-12-08
+
+### Novidades
+
+### Correções
+
+- Goleiro expulso: com um goleiro no banco e substituições, o jogo só continua depois de ele entrar
+  em campo. Antes a setinha e o Voltar do Android (e o Continuar, o Enter, o Esc e o X) voltavam à
+  partida sem goleiro. Sem goleiro no banco ou sem substituições, o jogo segue normalmente.
+- Online: a janela do goleiro expulso fecha sozinha no prazo também no aparelho do convidado. Se o
+  prazo acabar sem a troca, o goleiro do banco entra sozinho (em geral no lugar de um atacante).
+- Online: o jogo é gravado no aparelho do host a cada rodada. Antes só o Sair gravava: se o host
+  caísse, as rodadas jogadas se perdiam. No "jogar com um amigo", vale a opção Salvar do host.
+- Online: uma falha rápida da internet não derruba mais o jogo do host. Se outro técnico assumir o
+  host nesse meio tempo, o antigo volta para a sala como convidado, com o time dele.
+- Online: quem cai, ou sai da sala com o jogo já começado, volta com o mesmo técnico e o mesmo time.
+  Antes podia voltar como um técnico novo, em outro time.
+- Online: quem reconecta durante a preparação volta para o seu time. Antes a partida que já tinha
+  passado podia abrir por cima, com gols e sons, e sem deixar escalar, contratar ou substituir.
+- Online: quem volta com a partida em andamento já pode parar o jogo e fazer substituições.
+- Online: se o host não receber a escalação, o jogo tenta de novo e depois volta para o seu time.
+- Android: o convidado continua conectado ao trocar de app ou apagar a tela (com a notificação
+  "Jogo online em andamento"), como já acontecia com o host.
+- Um erro inesperado numa tela não fecha mais o jogo (o detalhe fica em data/erros.log).
+
+### Interno
+
+- Testes da troca obrigatória do goleiro expulso nos 8 visuais; os soaks fazem essa troca.
+- Testes das quedas do online (identidade, sala, host sem rede, convidado que reconecta). Cada
+  convidado usa 8 ligações ao vivo com o Firebase, em vez de 22.
+
 ## [0.2.11] - 2026-11-09
 
 ### Novidades

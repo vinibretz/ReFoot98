@@ -120,6 +120,23 @@ public sealed class Cena : IDisposable
     public void Plantel() => TelaPlantel.Abrir(S, Outro, Humano, Jogador.ID);
     public void Leilao() => TelaLeilao.DeTodos.Abrir(S, Outro, Jogador, 1_234_000);
 
+    // a janela do goleiro expulso, com um goleiro no banco (preparar: mexe no time antes de abrir)
+    public TelaSubstituicao GoleiroExpulso(Action<Equipa>? preparar = null)
+    {
+        var (jg, lado) = LigacaoPartida.JogoDemo(S);
+        var e = jg.Equipa[lado]!;
+        Memoria.MudarEscalacao(e.Jogadores.First(p => p.Posicao == 0 && Memoria.Escalacao(p) == Memoria.EscTitular), Memoria.EscFora);
+        if (!e.Jogadores.Any(p => p.Posicao == 0 && Memoria.Escalacao(p) == Memoria.EscReserva))
+            throw new InvalidOperationException("o time dos testes nao tem goleiro no banco");
+        // (os lances da demo: o Moderno recorta os nomes compridos deles, e aqui a conferencia e a troca)
+        jg.Lances.Clear();
+        preparar?.Invoke(e);
+        Jornada.OrdenarPorPosicaoNome(e);
+        var t = new TelaSubstituicao(jg, lado, 3, S.J.Op, S.J.M.Regras.CartoesAmarelos);
+        S.AbrirDialogo(t);
+        return t;
+    }
+
     // o online (numa sala do banco da memoria, sem internet): a entrada e a sala, do host e do
     // convidado, com dois tecnicos
     public void OnlineEntrada() => Mostrar(new TelaOnline(Mostrar, () => { }));

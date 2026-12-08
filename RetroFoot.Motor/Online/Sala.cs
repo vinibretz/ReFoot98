@@ -141,6 +141,7 @@ public sealed class Sala
         var s = new Sala(b, codigo, uid) { Nome = (string?)info["nome"] ?? "" };
         var vagas = Nos.Filhos(await b.Ler($"salas/{codigo}/vagas", ct)).ToDictionary(x => x.Chave, x => (string?)x.Valor);
         int minha = vagas.FirstOrDefault(x => x.Value == uid).Key is { } k ? int.Parse(k) : -1;
+        bool jaEstava = minha >= 0;
         for (int v = 0; v < Vagas && minha < 0; v++)
         {
             if (vagas.ContainsKey(v.ToString())) continue;
@@ -150,10 +151,15 @@ public sealed class Sala
             catch (InvalidOperationException) { }   // (as regras recusam: outro pegou)
         }
         if (minha < 0) throw new SalaCheia();
-        var ja = JogadorSala.De(uid, await Tentar(() => b.Ler($"{s.Raiz}/jogadores/{uid}", ct)));
+        // (quem ja tinha a vaga: se a leitura falha, o erro sai daqui; tratado como novo, ele perdia o
+        // time e voltava como outro tecnico. Quem pegou a vaga agora ainda nao pode ler: e novo)
+        JogadorSala? ja;
+        try { ja = JogadorSala.De(uid, await b.Ler($"{s.Raiz}/jogadores/{uid}", ct)); }
+        catch (InvalidOperationException ex) when (!jaEstava || ex.Message.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)) { ja = null; }
         // (com o jogo ja comecado, quem chega pela 1a vez pede para entrar; o espectador e o
         // expulso continuam como estavam)
-        bool comecou = (string?)info["fase"] is Fases.Jogando or Fases.Pausado or Fases.Continuando;
+        // (tambem com o jogo sendo criado: os tecnicos do sorteio ja estao escolhidos)
+        bool comecou = (string?)info["fase"] is Fases.Criando or Fases.Jogando or Fases.Pausado or Fases.Continuando;
         string estado = ja?.Estado is Estados.Espectador or Estados.Expulso or Estados.Pedindo ? ja.Estado
             : ja == null && comecou ? Estados.Pedindo : Estados.Preparando;
         await b.Gravar($"{s.Raiz}/jogadores/{uid}", new JsonObject
@@ -364,6 +370,18 @@ public sealed class Sala
         var j = JogadorSala.De(Uid, await B.Ler($"{Raiz}/jogadores/{Uid}", ct));
         await B.Gravar($"{Raiz}/jogadores/{Uid}", null, ct);
         if (j != null && j.Vaga >= 0) await B.Gravar($"{Raiz}/vagas/{j.Vaga}", null, ct);
+    }
+
+    // o Sair da tela da sala, no convidado: antes do jogo, a vaga fica livre; com o jogo comecado (ou
+    // sendo criado, com os times ja sorteados), a vaga e o time ficam guardados. Quem so pediu para
+    // entrar, ou ainda nao tem time (espectador), libera a vaga
+    public async Task SairDaSala(CancellationToken ct = default)
+    {
+        var j = JogadorSala.De(Uid, await B.Ler($"{Raiz}/jogadores/{Uid}", ct));
+        if (j == null) return;
+        bool comecou = (string?)await B.Ler($"{Raiz}/info/fase", ct) is Fases.Criando or Fases.Jogando or Fases.Pausado or Fases.Continuando;
+        if (j.Equipa != 0 || (comecou && j.Estado is not (Estados.Pedindo or Estados.Espectador))) await Ausentar(ct);
+        else await Sair(ct);
     }
 
     public Task Apagar(CancellationToken ct = default) => B.Gravar(Raiz, null, ct);

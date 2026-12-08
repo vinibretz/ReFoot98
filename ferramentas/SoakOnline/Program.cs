@@ -234,8 +234,10 @@ static class Programa
         }
         // um "jogador": na tela da equipa sem janelas, A (automatico) e Enter (Jogar); numa janela,
         // Down (o 1o da lista) e Enter; parado 8 s, Escape (so com janela aberta)
-        void Jogar(Window w, string e, double parado, long k)
+        void Jogar(Window w, Sessao? ss, string e, double parado, long k)
         {
+            // o goleiro expulso: a janela so fecha com o goleiro do banco em campo
+            if (ss != null) TrocaDoGoleiro.Fazer((camadaDialogo.GetValue(ss) as Grid)!.Children.LastOrDefault()?.Tag);
             bool dialogo = !e.Contains("dialogos=[]") && !e.Contains("sem-sessao");
             if (parado > 8 && dialogo && (int)(parado * 50) % 400 == 0) Tecla(w, Key.Escape, PhysicalKey.Escape, null);
             if (e.StartsWith("tela=TelaEquipa") && e.Contains("dialogos=[]")) Tecla(w, Key.A, PhysicalKey.A, "a");
@@ -338,13 +340,13 @@ static class Programa
             if (demitiu && e1 != ultimoHost) { ultimoHost = e1; Console.WriteLine($"  .. host: {e1}"); }
             // (as janelas do online no host, como o pedido ja permitido e o sorteio: fechadas)
             if (e1.Contains("JanelaModerna")) sessao.FecharDialogo();
-            if ((DateTime.UtcNow - desdeH).TotalSeconds >= calma) Jogar(jh, e1, (DateTime.UtcNow - desdeH).TotalSeconds, teclas);
+            if ((DateTime.UtcNow - desdeH).TotalSeconds >= calma) Jogar(jh, sessao, e1, (DateTime.UtcNow - desdeH).TotalSeconds, teclas);
             // SOAK_CLIENTE_DEMORA=s: o convidado so mexe na tela da equipa depois de s segundos (o host
             // fica PRONTO antes: o prazo e o relogio no convidado)
             int demora = int.TryParse(Environment.GetEnvironmentVariable("SOAK_CLIENTE_DEMORA"), out var dm) ? dm : 0;
             for (int i = 0; i < clientes.Count; i++)
                 if (!(es[i].StartsWith("tela=TelaEquipa") && (DateTime.UtcNow - desdeC[i]).TotalSeconds < demora) && (DateTime.UtcNow - desdeC[i]).TotalSeconds >= calma)
-                    Jogar(clientes[i].W, es[i], (DateTime.UtcNow - desdeC[i]).TotalSeconds, teclas);
+                    Jogar(clientes[i].W, SessaoCli(clientes[i].Rem), es[i], (DateTime.UtcNow - desdeC[i]).TotalSeconds, teclas);
             teclas++;
         };
         t.Start();

@@ -191,8 +191,8 @@ sealed class IconeLanceC : Control
 // Na tela toda: em cima o placar e o momento (intervalo, goleiro expulso, em jogo), os lances
 // com os filtros (os mesmos do original: as opcoes de ver expulsoes e lesoes; o amarelo
 // desmarcado a cada vez), e a equipa: quem esta em campo e o banco. Toca-se em quem sai e em
-// quem entra e Substituir; Continuar (ou o Voltar) fecha. As regras: TelaSubstituicao.PodeTrocar
-// e Trocar.
+// quem entra e Substituir; Continuar (ou o Voltar) fecha. As regras: TelaSubstituicao.PodeTrocar,
+// Trocar e FaltaGoleiro (a troca obrigatoria: sem a seta de voltar).
 sealed class SubstituicaoCelular : UserControl
 {
     public event Action? Fechou;
@@ -204,11 +204,13 @@ sealed class SubstituicaoCelular : UserControl
     readonly bool _completa;
     readonly List<SJogador> _tit = new(), _res = new();
     readonly ContentControl _lances = new(), _campo = new(), _banco = new();
-    readonly CUi.Botao? _substituir;
+    readonly CUi.Botao? _substituir, _continuar;
     readonly TextBlock? _restantes;
     readonly StackPanel? _troca;
     bool _amarelos, _pode, _fechou;
     int _selT = -1, _selR = -1;
+
+    internal bool Falta => Content is SubstituicaoRetro r ? r.Falta : TelaSubstituicao.FaltaGoleiro(_e, _tit, _res, _motivo);
 
     public SubstituicaoCelular(JogoAtual jg, int lado, int motivo, Opcoes op, bool cartoesAmarelos, bool completa, bool pode)
     {
@@ -234,7 +236,7 @@ sealed class SubstituicaoCelular : UserControl
         corpo.Children.Add(_lances);
 
         Control rodape;
-        var continuar = new CUi.Botao(T("Continuar"), !completa || !pode, Fechar);
+        var continuar = _continuar = new CUi.Botao(T("Continuar"), !completa || !pode, Fechar);
         if (completa)
         {
             foreach (var p in _e.Jogadores)
@@ -261,7 +263,7 @@ sealed class SubstituicaoCelular : UserControl
 
         string sub = jg.Arbitro is { } a ? T("Árbitro: {0} ({1})", P98.Texto(a.Nome), P98.NomePais(P98.Texto(a.Pais))) : "";
         string titulo = completa ? P98.NomeEquipa(_e) : $"{P98.NomeEquipa(casa)} - {P98.NomeEquipa(fora)}";
-        Content = new CUi.Folha(titulo, corpo, rodape, sub, inteira: true, fechar: Fechar);
+        Content = new CUi.Folha(titulo, corpo, rodape, sub, inteira: true, fechar: Falta ? null : Fechar) { AoVoltar = Fechar };
         Lances();
         Montar();
         Atualizar();
@@ -341,7 +343,7 @@ sealed class SubstituicaoCelular : UserControl
         if (!_pode) { _banco.Content = CUi.Grupo(_res.Select(p => (Control)CUi.Toque(CUi.LinhaJogador(p), null, 44))); return; }
         var sai = _selT >= 0 && _selT < _tit.Count ? _tit[_selT] : null;
         var (lista, marcar) = CUi.ListaEscolha(_res.Select(p => CUi.LinhaJogador(p)).ToList(), i => { _selR = i; Atualizar(); },
-            i => sai == null || TelaSubstituicao.PodeTrocar(sai, _res[i], _motivo));
+            i => TelaSubstituicao.PodeTrocar(sai, _res[i], _motivo, Falta));
         if (_selR >= 0) marcar(_selR);
         _banco.Content = lista;
     }
@@ -351,10 +353,12 @@ sealed class SubstituicaoCelular : UserControl
     {
         if (_substituir == null || _restantes == null || _troca == null) return;
         bool temT = _selT >= 0 && _selT < _tit.Count, temR = _selR >= 0 && _selR < _res.Count;
-        _substituir.Habilitado = _pode && temT && temR && TelaSubstituicao.PodeTrocar(_tit[_selT], _res[_selR], _motivo);
+        _substituir.Habilitado = _pode && temT && temR && TelaSubstituicao.PodeTrocar(_tit[_selT], _res[_selR], _motivo, Falta);
+        _continuar!.Habilitado = !Falta;
         int n = Mem.Substituicoes(_e);
         if (n <= 0 && _pode) { _pode = false; _selT = _selR = -1; Montar(); }
-        _restantes.Text = !_pode && n > 0 ? T("Substituições só ao intervalo")
+        _restantes.Foreground = Falta ? CUi.Erro : CUi.Fraco;
+        _restantes.Text = Falta ? T(TelaSubstituicao.AvisoGoleiro) : !_pode && n > 0 ? T("Substituições só ao intervalo")
             : n == 1 ? T("1 substituição restante") : T("{0} substituições restantes", n);
         // quem sai e quem entra (as setas da linha do tempo)
         _troca.Children.Clear();
@@ -386,7 +390,7 @@ sealed class SubstituicaoCelular : UserControl
 
     void Fechar()
     {
-        if (_fechou) return;
+        if (_fechou || Falta) return;
         _fechou = true;
         Fechou?.Invoke();
     }

@@ -1,2 +1,3 @@
 # as janelas da partida no celular (PartidaCelularJanelas.cs)
 Toque em quem sai e depois em quem entra	Tap the player coming off, then the one coming on
+Ponha em campo o guarda-redes do banco para continuar	Bring on the keeper from the bench to continue

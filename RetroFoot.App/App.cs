@@ -25,7 +25,7 @@ public class App : Application
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Anotar("fatal", e.ExceptionObject as Exception);
         System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, e) => { Anotar("tarefa", e.Exception); e.SetObserved(); };
-        Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) => Anotar("interface", e.Exception);
+        Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) => { Anotar("interface", e.Exception); e.Handled = true; };
     }
 
     public static void Anotar(string onde, Exception? ex)
@@ -148,7 +148,16 @@ public class App : Application
             desktop.MainWindow = janela;
         }
         else if (ApplicationLifetime is IActivityApplicationLifetime atividade)
-            atividade.MainViewFactory = () => vista;
+        {
+            // (o Android pode refazer a atividade com o jogo aberto: a vista sai da de antes, senao o
+            // app fechava por ela ja ter dono)
+            Border? dona = null;
+            atividade.MainViewFactory = () =>
+            {
+                if (dona != null) dona.Child = null;
+                return dona = new Border { Child = vista };
+            };
+        }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime unica)
             unica.MainView = vista;
         base.OnFrameworkInitializationCompleted();
@@ -162,11 +171,11 @@ public class App : Application
     static Control AreaSegura(Control vista)
     {
         var moldura = new Border { Background = TemaVerde.FundoEscuro, Child = vista };
-        bool feito = false;
+        TopLevel? feito = null;
         moldura.AttachedToVisualTree += (_, _) =>
         {
-            if (feito || TopLevel.GetTopLevel(moldura) is not { } tl || tl.InsetsManager is not { } im) return;
-            feito = true;
+            if (TopLevel.GetTopLevel(moldura) is not { } tl || tl == feito || tl.InsetsManager is not { } im) return;
+            feito = tl;
             tl.Background = TemaVerde.FundoEscuro;
             im.DisplayEdgeToEdgePreference = true;
             im.SystemBarColor = Color.FromRgb(0x0B, 0x2A, 0x16);

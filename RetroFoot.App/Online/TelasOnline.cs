@@ -245,9 +245,10 @@ public static class Online
         set { try { Directory.CreateDirectory(Path.GetDirectoryName(ArquivoNome)!); File.WriteAllText(ArquivoNome, value); } catch { } }
     }
 
-    // o Android liga o servico em primeiro plano enquanto este aparelho e o host (o jogo de
-    // todos roda aqui; em segundo plano ele pararia)
-    public static Action<bool>? ManterVivo;
+    // o Android liga o servico em primeiro plano enquanto este aparelho esta num jogo online: o host
+    // (o jogo de todos roda aqui; em segundo plano ele pararia) e o convidado (trocar de app ou apagar
+    // a tela o desconectava). ligado, host
+    public static Action<bool, bool>? ManterVivo;
 
     // o sinal de vida do host fora do jogo (na sala e enquanto cria o jogo); null para
     static DispatcherTimer? _sinal;
@@ -257,9 +258,10 @@ public static class Online
         _sinal = null;
         if (sala == null) return;
         _sinal = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-        _sinal.Tick += (_, _) => _ = sala.SinalDeVida();
+        async void Mandar() { try { await sala.SinalDeVida(); } catch { } }
+        _sinal.Tick += (_, _) => Mandar();
         _sinal.Start();
-        _ = sala.SinalDeVida();
+        Mandar();
     }
 
     // o aviso de uma transferencia: "Fulano vai para o Palmeiras por $X (leilao)"
@@ -613,6 +615,7 @@ public sealed class TelaSala : UserControl
         List<JogadorSala> jogadores = new();
         IDisposable? obs = null;
         ClienteOnline? cliente = null;
+        JogoRemoto? jogo = null;
         IDisposable? obsInfo = null;
         // as regras do jogo (RegrasOnline): o host acerta antes de comecar ou continuar e publica
         // na sala, para os outros verem; o modo amigo e o save do host, com as regras dele
@@ -785,12 +788,12 @@ public sealed class TelaSala : UserControl
         {
             obs?.Dispose();
             obsInfo?.Dispose();
-            cliente?.Dispose();
+            jogo?.Encerrar();
             // (o host de um jogo gravado so sai: a sala fica para continuar depois)
             if (host) Online.Sinal(null);
             // (o host de um jogo gravado so sai: a sala fica para continuar depois; a do modo amigo
             // e de uma sessao so)
-            try { if (host && (arquivo == null || modoAmigo)) await sala.Apagar(); else if (host) await sala.Pausar(); else await sala.Sair(); } catch { }
+            try { if (host && (arquivo == null || modoAmigo)) await sala.Apagar(); else if (host) await sala.Pausar(); else await sala.SairDaSala(); } catch { }
             voltar();
         }
         // (host) o sinal de vida desde a sala, antes do jogo (e enquanto ele cria o jogo): os
@@ -798,9 +801,10 @@ public sealed class TelaSala : UserControl
         if (host) Online.Sinal(sala);
         if (!host)
         {
+            Online.ManterVivo?.Invoke(true, false);
             // o jogo comecou quando chega o primeiro retrato
             cliente = new ClienteOnline(sala);
-            var jogo = new JogoRemoto(mostrar, voltar, sala, cliente);
+            jogo = new JogoRemoto(mostrar, voltar, sala, cliente);
             jogo.Comecou += () => { obs?.Dispose(); obsInfo?.Dispose(); };
         }
         Content = Online.Pagina(sala.Nome.Length > 0 ? sala.Nome : T("Sala {0}", sala.Codigo),

@@ -178,6 +178,9 @@ sealed class SubstituicaoRetro : UserControl
     readonly CUi.Botao? _substituir;
     bool _amarelos, _pode;
     int _selT = -1, _selR = -1;
+    readonly TextBlock? _aviso;
+
+    internal bool Falta => TelaSubstituicao.FaltaGoleiro(_e, _tit, _res, _motivo);
 
     public SubstituicaoRetro(JogoAtual jg, int lado, int motivo, Opcoes op, bool cartoesAmarelos, bool completa, bool pode, Action fechar)
     {
@@ -218,10 +221,11 @@ sealed class SubstituicaoRetro : UserControl
             corpo.Children.Add(PR.Grupo(P98.NomeEquipa(_e), listas, P98.Fundo(_e), P98.Letra(_e), 15));
             _substituir = PR.Glifo(new CUi.Botao(T("Substituir"), false, Substituir) { Habilitado = false }, "Botoes/SUBSTITUIR.png");
             _substituir.IsVisible = pode;
-            rodape = CUi.Botoes(_substituir, _continuar);
+            _aviso = PR.Txt(T(TelaSubstituicao.AvisoGoleiro), 14, W95.Preto, true, true);
+            rodape = new StackPanel { Spacing = 8, Children = { _aviso, CUi.Botoes(_substituir, _continuar) } };
         }
         else rodape = CUi.Botoes(_continuar);
-        var f = new CUi.Folha(titulo, corpo, rodape, inteira: true, fechar: fechar) { Background = W95.Face };
+        var f = new CUi.Folha(titulo, corpo, rodape, inteira: true, fechar: Falta ? null : fechar) { Background = W95.Face, AoVoltar = fechar };
         Content = f;
         Lances();
         Montar();
@@ -268,7 +272,7 @@ sealed class SubstituicaoRetro : UserControl
     {
         var sai = _selT >= 0 && _selT < _tit.Count ? _tit[_selT] : null;
         var (lr, mr) = PR.ListaJogadores(_res, _e, _pode ? i => { _selR = i; Atualizar(); } : null,
-            _pode ? i => sai == null || TelaSubstituicao.PodeTrocar(sai, _res[i], _motivo) : null);
+            _pode ? i => TelaSubstituicao.PodeTrocar(sai, _res[i], _motivo, Falta) : null);
         if (_pode && _selR >= 0) mr(_selR);
         _banco.Content = lr;
     }
@@ -278,7 +282,9 @@ sealed class SubstituicaoRetro : UserControl
     {
         if (_substituir == null) return;
         bool temT = _selT >= 0 && _selT < _tit.Count, temR = _selR >= 0 && _selR < _res.Count;
-        _substituir.Habilitado = _pode && temT && temR && TelaSubstituicao.PodeTrocar(_tit[_selT], _res[_selR], _motivo);
+        _substituir.Habilitado = _pode && temT && temR && TelaSubstituicao.PodeTrocar(_tit[_selT], _res[_selR], _motivo, Falta);
+        _continuar.Habilitado = !Falta;
+        _aviso!.IsVisible = Falta;
         if (_pode && Mem.Substituicoes(_e) <= 0)
         {
             _pode = false;

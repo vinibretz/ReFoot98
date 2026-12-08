@@ -37,37 +37,57 @@ public sealed class JogoRemoto
     public event Action? Comecou;
     public Sala Sala => _sala;
 
+    // tudo o que este aparelho observa na sala. Encerrar: nada mais deste jogo mexe na tela (quem
+    // saiu e voltou tinha o jogo de antes ainda vivo, tomando a tela com os comandos desligados)
+    readonly Observacoes _obs;
+    volatile bool _fim;
+
+    void Post(Action a) => Dispatcher.UIThread.Post(() => { if (!_fim) a(); });
+
+    // virouHost: o servico do Android continua ligado (em segundo plano nao da para ligar de novo)
+    public void Encerrar(bool virouHost = false)
+    {
+        if (!_fim && !virouHost) Online.ManterVivo?.Invoke(false, false);
+        _fim = true;
+        _vigia.Stop();
+        _obs.Dispose();
+        _cli.Dispose();
+        _sessao?.EsconderRelogio();
+        _sessaoAoVivo?.EsconderRelogio();
+    }
+
     public JogoRemoto(Action<Control> mostrar, Action voltar, Sala sala, ClienteOnline cli)
     {
         _mostrar = mostrar; _voltar = voltar; _sala = sala; _cli = cli;
-        cli.NovoRetrato += (r, rodada, versao, instancia) => Dispatcher.UIThread.Post(() => Novo(r, rodada, versao, instancia));
-        sala.B.Observar($"{sala.Raiz}/info/opcoes", (caminho, v) =>
+        _obs = new Observacoes(sala.B);
+        cli.NovoRetrato += (r, rodada, versao, instancia) => Post(() => Novo(r, rodada, versao, instancia));
+        _obs.Em($"{sala.Raiz}/info", "opcoes", (caminho, v) =>
         {
             if (caminho != "/") return;
             var o = v?.DeepClone();
-            Dispatcher.UIThread.Post(() => _opcoesHost = o);
+            Post(() => _opcoesHost = o);
         });
         // a rodada ao vivo (fase 3): o inicio (o jogo naquele momento) e um tique por minuto; a
         // mesma tela da jornada, numa Sessao sem motor sobre a copia
-        sala.B.Observar($"{sala.Raiz}/rodada/aoVivo/inicio", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "aoVivo/inicio", (caminho, v) =>
         {
-            if (caminho != "/" || v is not JsonObject ini) return;
-            Dispatcher.UIThread.Post(() => ComecarAoVivo(ini));
+            if (caminho != "/") return;
+            Post(() => { _inicio = v as JsonObject; if (_inicio != null) ComecarAoVivo(_inicio); });
         });
-        sala.B.Observar($"{sala.Raiz}/rodada/aoVivo/tique", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "aoVivo/tique", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject t) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (_aoVivo is not { } av || _jornada == null) return;
                 if (av.Aplicar(t)) _jornada.Minuto(av.Jornada);
             });
         });
         // a disputa de penaltis da Taca que o host mostrou: a mesma janela aqui
-        sala.B.Observar($"{sala.Raiz}/rodada/aoVivo/penaltis", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "aoVivo/penaltis", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o || (int?)o["n"] is not int n) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (n <= _penaltisVistos || _aoVivo is not { } av || _sessaoAoVivo is not { } sv) return;
                 _penaltisVistos = n;
@@ -81,16 +101,16 @@ public sealed class JogoRemoto
         });
         // a paralisacao (fase 3): quem parou (este aparelho: a janela das trocas; os outros: o
         // aviso), ou o fim dela
-        sala.B.Observar($"{sala.Raiz}/rodada/aoVivo/pausa", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "aoVivo/pausa", (caminho, v) =>
         {
             if (caminho != "/") return;
-            Dispatcher.UIThread.Post(() => Pausa(v as JsonObject));
+            Post(() => Pausa(v as JsonObject));
         });
         // as transferencias (leiloes, compras): o aviso no canto, sem parar nada
-        sala.B.Observar($"{sala.Raiz}/rodada/noticia", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "noticia", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o || (int?)o["n"] is not int n) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (n <= _noticia) return;
                 _noticia = n;
@@ -102,17 +122,17 @@ public sealed class JogoRemoto
         // (a sala do jogar com um amigo nao fica na lista; se o host a guardou como jogo online, a
         // bifurcacao, ela vira sala normal e entra na lista)
         // o sorteio dos times, ao mesmo tempo que o do host (antes do primeiro jogo chegar)
-        sala.B.Observar($"{sala.Raiz}/rodada/sorteio", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "sorteio", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o) return;
-            Dispatcher.UIThread.Post(() => SorteioDoHost(o));
+            Post(() => SorteioDoHost(o));
         });
         // o meu lugar na sala: pedindo para entrar (a espera do host), espectador, expulso ou fora
         // (recusado, ou expulso ja tirado)
-        sala.B.Observar($"{sala.Raiz}/jogadores/{sala.Uid}", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/jogadores/{sala.Uid}", "", (caminho, v) =>
         {
             if (caminho != "/" && caminho != "/estado" && caminho != "/equipa") return;
-            Dispatcher.UIThread.Post(async () =>
+            Post(async () =>
             {
                 JsonNode? eu = caminho == "/" ? v : await Ler($"{sala.Raiz}/jogadores/{sala.Uid}");
                 string estado = (string?)eu?["estado"] ?? "";
@@ -123,16 +143,16 @@ public sealed class JogoRemoto
                     _mostrar(Mensagem(T("Jogo online"), T("O jogo já começou: o host precisa permitir sua entrada. Aguarde…")));
                 if (eu != null) _estado = estado;
                 // (o destaque so do meu time, na jornada e na classificacao: o time da sala)
-                if ((int?)eu?["equipa"] is int eq && eq != 0) TelaJornada.SoTime = (ushort)eq;
+                if ((int?)eu?["equipa"] is int eq && eq != 0) { TelaJornada.SoTime = _equipaDaSala = (ushort)eq; TimeAoVivo(); }
             });
         });
         // a sala acabou (o host encerrou o jogo com o amigo, ou apagou a sala): o aviso e o inicio
-        sala.B.Observar($"{sala.Raiz}/info", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/info", "", (caminho, v) =>
         {
             if (caminho != "/" || v != null) return;
-            Dispatcher.UIThread.Post(Encerrada);
+            Post(Encerrada);
         });
-        sala.B.Observar($"{sala.Raiz}/info/modo", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/info", "modo", (caminho, v) =>
         {
             if (caminho != "/") return;
             // (a sala apagada tambem tira o modo: so o modo trocado, com a sala ainda la, e a copia)
@@ -144,10 +164,10 @@ public sealed class JogoRemoto
         // a classificacao depois da rodada, ao mesmo tempo que a do host (sobre a partida que
         // acabou); fechada, o fundo verde ate o jogo novo. Depois ela nao volta (_classificacaoVista)
         // (so com a partida que acabou na tela: a que ja estava no banco ao entrar nao aparece)
-        sala.B.Observar($"{sala.Raiz}/rodada/classificacao", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "classificacao", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 var s = _jornada != null ? _sessaoAoVivo : null;
                 if (s == null || (string?)o["save"] is not { } sv) return;
@@ -175,7 +195,7 @@ public sealed class JogoRemoto
         // as janelas que so informam e que o motor so abre no host (as demissoes de tecnicos, o fim
         // de temporada, o sorteio da Copa): a mesma janela aqui, com o jogo daquele momento
         // (MostrarJanela); a que ja estava no banco ao entrar, de antes, nao aparece
-        sala.B.Observar($"{sala.Raiz}/rodada/janela", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "janela", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o || (int?)o["n"] is null) return;
             var copia = (JsonObject)o.DeepClone();
@@ -187,16 +207,16 @@ public sealed class JogoRemoto
                     long agora = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (_difRelogio ?? 0);
                     if (agora - quando > 3 * 60_000) return;
                 }
-                Dispatcher.UIThread.Post(() => NovaJanela(copia));
+                Post(() => NovaJanela(copia));
             });
         });
         // o jogo parado esperando outro tecnico (a janela do host, a pergunta a outro aparelho):
         // o aviso aqui, em vez da tela parada sem explicacao
-        sala.B.Observar($"{sala.Raiz}/rodada/espera", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "espera", (caminho, v) =>
         {
             if (caminho != "/") return;
             var o = v as JsonObject;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 FecharEsperaOutro();
                 if (o == null || (string?)o["uid"] == _sala.Uid) return;
@@ -211,10 +231,10 @@ public sealed class JogoRemoto
             });
         });
         // um leilao de todos em que este aparelho nao licita: o fundo verde e a espera ate o resultado
-        sala.B.Observar($"{sala.Raiz}/rodada/leilaoAberto", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "leilaoAberto", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o || (int?)o["n"] is not int n) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (n <= _leilaoVisto || n <= _leilaoAbertoVisto) return;
                 _leilaoAbertoVisto = n;
@@ -238,14 +258,14 @@ public sealed class JogoRemoto
                 s.AbrirDialogo(_esperaLeilao);
                 // (sem resultado em 40 s, fecha)
                 var esta = _esperaLeilao;
-                _ = Task.Run(async () => { await Task.Delay(40_000); Dispatcher.UIThread.Post(() => { if (_esperaLeilao == esta) FecharEsperaLeilao(); }); });
+                _ = Task.Run(async () => { await Task.Delay(40_000); Post(() => { if (_esperaLeilao == esta) FecharEsperaLeilao(); }); });
             });
         });
         // o resultado do leilao de todos: o aviso no canto
-        sala.B.Observar($"{sala.Raiz}/rodada/leilao", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "leilao", (caminho, v) =>
         {
             if (caminho != "/" || v is not JsonObject o || (int?)o["n"] is not int n) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (n <= _leilaoVisto) return;
                 _leilaoVisto = n;
@@ -269,27 +289,28 @@ public sealed class JogoRemoto
         });
         // (fase 2) as perguntas do motor para o meu time: a janela de sempre, aqui; a resposta
         // vai para o host (sem resposta no prazo, ele usa o padrao e a janela fecha)
-        sala.B.Observar($"{sala.Raiz}/perguntas/{sala.Uid}", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/perguntas/{sala.Uid}", "", (caminho, v) =>
         {
             if (caminho != "/") return;
-            Dispatcher.UIThread.Post(() => Pergunta(v as JsonObject));
+            Post(() => Pergunta(v as JsonObject));
         });
         // o host parou o jogo: a espera ate ele continuar
-        cli.Pausado += () => Dispatcher.UIThread.Post(() =>
+        cli.Pausado += () => Post(() =>
         {
             _rodada = ""; _instancia = ""; _pronto = false;
+            _aoVivo = null; _jornada = null;
             _sessao?.EsconderRelogio();
             _sessao = null;
             _mostrar(Mensagem(T("Jogo online"), T("O host parou o jogo. Quando ele continuar, a rodada volta para você aqui.")));
         });
         // o sinal de vida do host (de 10 em 10 s): parado por 35 s, o aviso de que o host saiu ou
         // caiu (o jogo continua quando ele voltar); voltou, o aviso some
-        sala.B.Observar($"{sala.Raiz}/hostVivo", (caminho, v) => _sinalHost = DateTime.UtcNow);
+        _obs.Em($"{sala.Raiz}/hostVivo", "", (caminho, v) => _sinalHost = DateTime.UtcNow);
         // o host passado para este aparelho (ou assumido): este aparelho vira o host
-        sala.B.Observar($"{sala.Raiz}/host", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/host", "", (caminho, v) =>
         {
             _hostUid = (string?)v ?? "";
-            if (_hostUid == sala.Uid) Dispatcher.UIThread.Post(() => _ = TornarHost());
+            if (_hostUid == sala.Uid) Post(() => _ = TornarHost());
         });
         _vigia = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _vigia.Tick += (_, _) => VigiarHost();
@@ -297,10 +318,10 @@ public sealed class JogoRemoto
         // o prazo da rodada (depois do primeiro PRONTO): o relogio; acabou sem PRONTO, vai com o
         // que estiver na tela (a escalacao que nao fecha vira a automatica no host)
         // a rodada comecou sem o PRONTO deste aparelho (o prazo acabou): a espera, com o aviso
-        sala.B.Observar($"{sala.Raiz}/rodada/comecou", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "comecou", (caminho, v) =>
         {
             if ((string?)v is not { } r || r != _rodada) return;
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 // (a jornada ao vivo ja esta na tela: nada a fazer)
                 if (_sessao is not { } ss || r != _rodada || _jornada != null) return;
@@ -315,12 +336,13 @@ public sealed class JogoRemoto
                 ss.Mostrar(new TelaEsperaRemota(_sala, _rodada, ss, aviso));
             });
         });
-        sala.B.Observar($"{sala.Raiz}/rodada/prazo", (caminho, v) =>
+        _obs.Em($"{sala.Raiz}/rodada", "prazo", (caminho, v) =>
         {
-            if (caminho != "/" || v is not JsonObject o) return;
-            _prazo = o;
-            _ = MostrarPrazo();
+            if (caminho != "/") return;
+            _prazo = v as JsonObject;
+            if (_prazo != null) _ = MostrarPrazo();
         });
+        _obs.Ligar();
     }
 
     // o prazo da rodada (rodada/prazo): o relogio com o tempo que falta (pela hora do servidor);
@@ -338,7 +360,7 @@ public sealed class JogoRemoto
             falta = seg - (agoraServidor - ini) / 1000.0;
         }
         if (falta <= 0) return;
-        Dispatcher.UIThread.Post(() =>
+        Post(() =>
         {
             if (_sessao is not { } ss || _pronto) return;
             ss.MostrarRelogio(TimeSpan.FromSeconds(falta));
@@ -356,7 +378,7 @@ public sealed class JogoRemoto
     string? _respondida;
     TelaLeilao.DeTodos? _leilaoTodos;   // a janela do leilao de todos, ate o resultado
     Action? _depoisDoLeilao;
-    void DepoisDoLeilao() => Dispatcher.UIThread.Post(() => { var d = _depoisDoLeilao; _depoisDoLeilao = null; d?.Invoke(); });
+    void DepoisDoLeilao() => Post(() => { var d = _depoisDoLeilao; _depoisDoLeilao = null; d?.Invoke(); });
 
     void Pergunta(JsonObject? q)
     {
@@ -414,7 +436,7 @@ public sealed class JogoRemoto
             if (todos) r ??= new JsonObject { ["milhares"] = 0, ["ok"] = false };
             if (r != null && _perguntaAberta == id)
                 try { _sala.B.Gravar($"{_sala.Raiz}/respostas/{_sala.Uid}/{id}", r).GetAwaiter().GetResult(); _respondida = id; } catch { }
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (todos && _perguntaAberta == id)
                 {
@@ -658,7 +680,10 @@ public sealed class JogoRemoto
         }
         // as trocas deste aparelho: a janela sobre a copia ao vivo; as trocas feitas nela vao
         // para o host (ele confere e transmite); fechar e Retomar
-        AbrirTrocas((int?)p["equipa"] ?? 0, (int?)p["motivo"] ?? 1, null);
+        // (o goleiro expulso: a troca e obrigatoria, e a janela fecha sozinha um pouco antes do prazo
+        // do host, para ela nao ficar presa sobre o jogo e as trocas ja feitas chegarem a tempo)
+        int motivo = (int?)p["motivo"] ?? 1;
+        AbrirTrocas((int?)p["equipa"] ?? 0, motivo, motivo == 3 ? TimeSpan.FromSeconds(Math.Max(1, ((int?)p["segundos"] ?? 30) - 2)) : null);
     }
 
     void AbrirTrocas(int eq, int motivo, TimeSpan? prazo)
@@ -697,7 +722,7 @@ public sealed class JogoRemoto
                 // (o intervalo de todos: o jogo so volta quando todos terminam; ate la, o aviso)
                 // (na thread da interface, como o fim da pausa: se ele ja chegou, nada)
                 if (prazo != null)
-                    Dispatcher.UIThread.Post(() => { if (_intervaloDeTodos) sv.MostrarAviso(T("⏸ Intervalo: aguardando os outros técnicos…")); });
+                    Post(() => { if (_intervaloDeTodos) sv.MostrarAviso(T("⏸ Intervalo: aguardando os outros técnicos…")); });
             }
             catch (Exception ex) { Console.Error.WriteLine("pausa: " + ex.Message); }
             finally { _pausaMinha = false; }
@@ -708,15 +733,33 @@ public sealed class JogoRemoto
 
     Sessao? _sessaoAoVivo;
 
+    // a ultima partida que o host transmitiu (null: nenhuma, ele esta na preparacao)
+    JsonObject? _inicio;
+    ushort _equipaDaSala;
+
+    // a partida e a da rodada que este aparelho tem (e deste host). Ao reconectar, o banco manda de
+    // novo a que estiver la: a de uma rodada que ja passou abria por cima do time, sem deixar mexer
+    bool DestaRodada(JsonObject? ini) => ini != null && _rodada.Length > 0 && (string?)ini["rodada"] == _rodada && (string?)ini["host"] == _instancia;
+
+    // quem entra com a partida em andamento: o time dele, para poder parar o jogo e substituir
+    void TimeAoVivo()
+    {
+        if (_time == null && _aoVivo is { } av && _equipaDaSala != 0) _time = av.S.Equipas.FirstOrDefault(e => e.ID == _equipaDaSala);
+    }
+
     void ComecarAoVivo(JsonObject ini)
     {
         // (quem ainda pede para entrar nao assiste)
         if (_estado == Estados.Pedindo) return;
+        // (a mesma partida ja na tela: a ligacao voltou; segue de onde esta. A que chega antes do
+        // jogo da rodada espera por ele: Novo)
+        if (_jornada != null || !DestaRodada(ini)) return;
         try
         {
             var av = new AoVivo.Receptor(ini);
             var s = new Sessao(av.S, _mostrar, OpcoesDoJogo(av.S)) { Remoto = this };
             _aoVivo = av;
+            TimeAoVivo();
             _sessao?.EsconderRelogio();
             var titulo = System.Text.Encoding.Latin1.GetBytes(Mundo.TituloNaTela(System.Text.Encoding.Latin1.GetString(av.Titulo)));
             TelaJornada.SoTime = _time?.ID;
@@ -739,25 +782,37 @@ public sealed class JogoRemoto
     // passou ou sumiu) num motor aqui
     async Task TornarHost()
     {
-        if (_virouHost) return;
+        if (_virouHost || _fim) return;
         _virouHost = true;
         _vigia.Stop();
         try
         {
-            var no = await _sala.B.Ler($"{_sala.Raiz}/retrato");
-            var r = Retrato.Ler(Convert.FromBase64String((string?)no?["dados"] ?? ""));
-            var js = await _sala.Jogadores();
-            _cli.Dispose();
-            Dispatcher.UIThread.Post(() =>
+            // (a rede costuma estar instavel bem na hora em que o host caiu: algumas tentativas)
+            JsonNode? no; List<JogadorSala> js;
+            for (int tentativa = 0; ; tentativa++)
             {
-                _avisoHost?.Invoke(); _avisoHost = null;
-                _mostrar(new TelaInicio(_mostrar, new TelaInicio.OnlineNovo(_sala, js, null, r)));
-            });
+                try
+                {
+                    no = await _sala.B.Ler($"{_sala.Raiz}/retrato");
+                    js = await _sala.Jogadores();
+                    break;
+                }
+                catch when (tentativa < 5 && !_fim) { await Task.Delay(2000); }
+            }
+            var r = Retrato.Ler(Convert.FromBase64String((string?)no?["dados"] ?? ""));
+            if (_fim) return;
+            _avisoHost?.Invoke(); _avisoHost = null;
+            // (o jogo de convidado acaba aqui: senao ele reagia ao que este aparelho transmite)
+            Encerrar(true);
+            _mostrar(new TelaInicio(_mostrar, new TelaInicio.OnlineNovo(_sala, js, null, r)));
         }
         catch (Exception ex)
         {
+            if (_fim) return;
             _virouHost = false;
-            Dispatcher.UIThread.Post(() => _mostrar(Mensagem(T("Jogo online"), T("Não consegui assumir o host: {0}", ex.Message))));
+            _sinalHost = DateTime.UtcNow;
+            _vigia.Start();
+            _mostrar(Mensagem(T("Jogo online"), T("Não consegui assumir o host: {0}", ex.Message)));
         }
     }
 
@@ -769,29 +824,51 @@ public sealed class JogoRemoto
     {
         if (_virouHost || _rodada.Length == 0 || DateTime.UtcNow - _tentouAssumir < TimeSpan.FromSeconds(15)) return;
         // (no modo amigo o jogo e o save do host: ninguem assume)
-        if (await _sala.Modo() == Sala.ModoAmigo) return;
         try
         {
+            if (await _sala.Modo() == Sala.ModoAmigo) return;
             var js = await _sala.Jogadores();
             var fila = js.Where(x => x.Uid != _hostUid && x.Estado != Estados.Saiu && x.Equipa != 0).OrderBy(x => x.Vaga).ToList();
             int pos = fila.FindIndex(x => x.Uid == _sala.Uid);
             if (pos < 0 || parado < TimeSpan.FromSeconds(65 + 20 * pos)) return;
             _tentouAssumir = DateTime.UtcNow;
-            if (await _sala.Assumir()) Dispatcher.UIThread.Post(() => _ = TornarHost());
+            if (await _sala.Assumir()) Post(() => _ = TornarHost());
         }
         catch { }
     }
 
-    void VigiarHost()
+    DateTime _ultimaVigia = DateTime.UtcNow;
+    bool _conferindoHost;
+
+    // (modo amigo) o sinal nao chega ha 90 s: so acaba se o host sumiu mesmo, pela hora do servidor
+    // (sem rede neste aparelho nao da para saber: espera)
+    async Task ConferirHost()
     {
-        var parado = DateTime.UtcNow - _sinalHost;
-        // (no jogar com um amigo, o host que some por 90 s fechou o jogo: o amigo e desconectado)
-        if (_modoAmigo && _rodada.Length > 0 && parado > TimeSpan.FromSeconds(90))
+        if (_conferindoHost) return;
+        _conferindoHost = true;
+        try
         {
+            long dif = await _sala.DiferencaDoRelogio();
+            long vivo = (long?)await _sala.B.Ler($"{_sala.Raiz}/hostVivo") ?? 0;
+            if (_fim) return;
+            if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + dif - vivo < 90_000) { _sinalHost = DateTime.UtcNow; return; }
             if (_avisoHost != null) { _avisoHost(); _avisoHost = null; }
             Encerrada();
-            return;
         }
+        catch { }
+        finally { _conferindoHost = false; }
+    }
+
+    void VigiarHost()
+    {
+        // (o aparelho esteve suspenso, com a tela apagada ou em outro app: o sinal do host nao tinha
+        // como chegar; conta de novo a partir de agora)
+        var agora = DateTime.UtcNow;
+        if (agora - _ultimaVigia > TimeSpan.FromSeconds(20)) _sinalHost = agora;
+        _ultimaVigia = agora;
+        var parado = DateTime.UtcNow - _sinalHost;
+        // (no jogar com um amigo, o host que some por 90 s fechou o jogo: o amigo e desconectado)
+        if (_modoAmigo && _rodada.Length > 0 && parado > TimeSpan.FromSeconds(90)) _ = ConferirHost();
         if (parado > TimeSpan.FromSeconds(60)) _ = TalvezAssumir(parado);
         bool sumiu = parado > TimeSpan.FromSeconds(35);
         // (na sessao que esta na tela: durante a partida, a do ao vivo; a do time fica escondida)
@@ -815,10 +892,13 @@ public sealed class JogoRemoto
 
     void Novo(Retrato r, string rodada, int versao, string instancia)
     {
-        FecharEsperaClassif();
-        _aoVivo = null; _jornada = null;
         // (o host voltou ou mudou: o Preparo mandado se perdeu, prepara de novo)
         bool nova = rodada != _rodada || instancia != _instancia;
+        // (um retrato atrasado da rodada que ja esta em jogo: a partida continua na tela)
+        if (!nova && _jornada != null) return;
+        FecharEsperaClassif();
+        FecharEsperaOutro();
+        _aoVivo = null; _jornada = null;
         _instancia = instancia;
         // (o retrato novo da mesma rodada vem de um comando: so refaz a tela de quem mandou; os
         // outros seguem mexendo no time sem a tela recarregar no meio)
@@ -839,6 +919,8 @@ public sealed class JogoRemoto
         try { sessao = new Sessao(s, _mostrar, op, null, r) { Remoto = this }; }
         catch (Exception ex) { _mostrar(Mensagem(T("Erro"), ex.Message)); return; }
         _sessao = sessao;
+        // (entrou, ou reconectou, com a partida desta rodada em andamento: direto a ela)
+        if (nova && DestaRodada(_inicio)) { ComecarAoVivo(_inicio!); if (_jornada != null) return; }
         _ = MostrarTime(sessao, nova);
     }
 
@@ -856,14 +938,20 @@ public sealed class JogoRemoto
 
     async Task MostrarTime(Sessao sessao, bool nova)
     {
-        var js = await _sala.Jogadores();
+        // (sem rede: de novo ate conseguir, senao a tela ficava parada)
+        List<JogadorSala> js;
+        while (true)
+        {
+            try { js = await _sala.Jogadores(); break; }
+            catch { await Task.Delay(2000); if (_fim || sessao != _sessao) return; }
+        }
         var minha = js.FirstOrDefault(x => x.Uid == _sala.Uid);
         if (minha == null || minha.Equipa == 0 || sessao.Equipa(minha.Equipa) is not { } e)
         {
             // (na Sessao, e nao no lugar dela: as janelas do host, como as demissoes de tecnicos,
             // abrem por cima desta espera)
             // (quem ja tinha time e ficou sem: foi demitido, ou o clube dele mudou)
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 if (sessao != _sessao) return;
                 sessao.Mostrar(Mensagem(T("Jogo online"), minha?.Estado == Estados.Espectador
@@ -875,7 +963,7 @@ public sealed class JogoRemoto
             });
             return;
         }
-        Dispatcher.UIThread.Post(() =>
+        Post(() =>
         {
             // (o jogo de uma rodada pode chegar duas vezes seguidas: a tela do mais velho, montada por
             // ultimo, ficava por cima da do mais novo, e o relogio ia para a escondida)
@@ -952,14 +1040,25 @@ public sealed class JogoRemoto
             t != null ? MercadoJogo.Observados(sessao.S, t.ID).ToList() : new(),
             t?.B1A[3] ?? 0);
         _pronto = true;
-        Dispatcher.UIThread.Post(() => sessao.Mostrar(new TelaEsperaRemota(_sala, _rodada, sessao)));
-        var r = await _cli.Pronto(preparo);
-        if (!r.Ok && r.Motivo == HostOnline.Fora) return;   // (a espera ja mostra que a rodada comecou)
-        if (!r.Ok)
+        Post(() => sessao.Mostrar(new TelaEsperaRemota(_sala, _rodada, sessao)));
+        // (a rede falhou ou o host nao respondeu: mais duas vezes; depois, de volta ao time, para
+        // tentar outra vez: antes a tela ficava presa na espera ou no aviso)
+        Resposta r = Resposta.Recusado("");
+        for (int tentativa = 0; tentativa < 3; tentativa++)
         {
-            _pronto = false;
-            Dispatcher.UIThread.Post(() => _mostrar(Mensagem(T("Jogo online"), T("O host não recebeu a escalação: {0}", r.Motivo))));
+            if (tentativa > 0) await Task.Delay(2000);
+            if (_fim || sessao != _sessao || _jornada != null) return;
+            try { r = await _cli.Pronto(preparo); } catch (Exception ex) { r = Resposta.Recusado(ex.Message); }
+            if (r.Ok || r.Motivo == HostOnline.Fora) return;   // (Fora: a espera ja mostra que a rodada comecou)
         }
+        Post(() =>
+        {
+            if (sessao != _sessao || _jornada != null) return;
+            _pronto = false;
+            _ = MostrarTime(sessao, false);
+            Action fechar = () => { };
+            fechar = Online.Janela(sessao, T("Jogo online"), null, Online.Texto(T("O host não recebeu a escalação: {0}", r.Motivo)), new (string, bool, Action)[] { (T("OK"), true, () => fechar()) });
+        });
     }
 
     // uma acao da tela que vira comando (Sessao.Remoto): a resposta numa mensagem quando o host
@@ -977,7 +1076,7 @@ public sealed class JogoRemoto
             Resposta r;
             try { r = await _cli.Executar(c); }
             catch (Exception ex) { r = Resposta.Recusado(ex.Message); }
-            Dispatcher.UIThread.Post(() =>
+            Post(() =>
             {
                 depois?.Invoke(r);
                 if (!r.Ok && _sessao is { } ss)
@@ -1133,8 +1232,7 @@ public sealed class JogoRemoto
     {
         if (_encerrada) return;
         _encerrada = true;
-        _vigia.Stop();
-        _cli.Dispose();
+        Encerrar();
         Online.Esquecer(_sala.Codigo);
         _sessao?.EsconderRelogio();
         _sessao = null; _sessaoAoVivo = null; _jornada = null;
@@ -1152,16 +1250,14 @@ public sealed class JogoRemoto
 
     async void SairPorAgora()
     {
-        _vigia.Stop();
-        _cli.Dispose();
+        Encerrar();
         try { await _sala.Ausentar(); } catch { }
         _voltar();
     }
 
     async void Desistir()
     {
-        _vigia.Stop();
-        _cli.Dispose();
+        Encerrar();
         try { await _sala.Desistir(); } catch { }
         Online.Esquecer(_sala.Codigo);
         _voltar();

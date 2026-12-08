@@ -188,6 +188,7 @@ public sealed class Sessao
     {
         Online = host;
         var h = J.H;
+        host.Publicando += r => GravarOnline(host, r);
         TaskCompletionSource<bool>? local = null;
         TelaEquipa? telaLocal = null;
         host.PrepararLocal = (e, jogo) =>
@@ -242,6 +243,13 @@ public sealed class Sessao
             var res = e.Jogadores.Where(p => Memoria.Escalacao(p) == Memoria.EscReserva).ToList();
             int goleiros = res.Count(p => p.Posicao == 0);
             return res.Exists(p => TelaSubstituicaoForcada.Elegivel(saiu, p, goleiros));
+        }
+        // o goleiro expulso e o prazo acabou sem a troca: entra o goleiro do banco, se houver, como nos
+        // times do computador (sai o ultimo titular da lista, em geral um atacante)
+        static void GoleiroDoBanco(Equipa? e, Jogador? expulso)
+        {
+            if (e == null || expulso == null || e.Jogadores.Any(p => p.Posicao == 0 && Memoria.Escalacao(p) == Memoria.EscTitular)) return;
+            RetroFoot.Motor.Partida.Eventos.SubstituicaoAutomatica(e, expulso, RetroFoot.Motor.Partida.Eventos.SubExpulsao);
         }
         string intervaloFeito = "";
         h.Substituicao = (jg, lado, saiu, motivo) =>
@@ -300,11 +308,17 @@ public sealed class Sessao
                 EsperaDoHost(host, motivo == 2 ? "lesao" : null, () => ComPrazo(() => sub?.Invoke(jg, lado, saiu, motivo)));
                 if (motivo == 2 && saiu != null && jg.Equipa[lado] is { } eh && Memoria.Escalacao(saiu) == Memoria.EscTitular && Memoria.Substituicoes(eh) > 0)
                     JogoEmCurso.SubstituicaoForcada(eh, saiu, 0);
+                if (motivo == 3) GoleiroDoBanco(jg.Equipa[lado], saiu);
                 return;
             }
             var e = jg.Equipa[lado]!;
             // o intervalo e o goleiro expulso: a paralisacao para todos, com as trocas feitas la
-            if (motivo is 3 or 4) { host.SubstituicaoRemota(jornadaOnline, jg, lado, motivo); return; }
+            if (motivo is 3 or 4)
+            {
+                host.SubstituicaoRemota(jornadaOnline, jg, lado, motivo);
+                if (motivo == 3) GoleiroDoBanco(e, saiu);
+                return;
+            }
             if (saiu == null) return;
             // a lesao: quem entra, escolhido la (sem resposta, o primeiro possivel)
             int k = 0;
@@ -741,6 +755,32 @@ public sealed class Sessao
     {
         Arquivo = arquivo ?? Arquivo ?? throw new InvalidOperationException("sem arquivo");
         File.WriteAllBytes(Arquivo, J.Gravar());
+    }
+
+    // (jogo online, no host) o jogo parado na preparacao, a cada retrato: uma queda (o app fechado, a
+    // bateria, um erro) nao perde as rodadas jogadas. Sempre, porque o jogo e de todos. No jogar com
+    // um amigo o arquivo e o save do host: conforme a opcao Salvar, e sem os amigos
+    (int Ano, int Jornada) gravadaComAmigo;
+    void GravarOnline(RetroFoot.Motor.Online.HostOnline host, RetroFoot.Motor.Online.Retrato r)
+    {
+        if (Arquivo == null) return;
+        var dados = r.Save;
+        if (host.ModoAmigo)
+        {
+            int q = J.Op.GravarQuando, jn = J.M.Jornada;
+            if (gravadaComAmigo == (J.M.Ano, jn) || !(q == 1 || (q == 2 && jn % 3 == 0) || jn == 1)) return;
+            gravadaComAmigo = (J.M.Ano, jn);
+            if (host.Convidados.Count > 0)
+            {
+                var sozinho = Jogo98.Ler(dados);
+                var mc = new RetroFoot.Motor.Mercado.MercadoJogo(sozinho, new RetroFoot.Motor.Base.Aleatorio(0));
+                foreach (var tid in host.Convidados.Values) mc.RemoverTreinador(tid);
+                dados = sozinho.Gravar();
+            }
+        }
+        // (num arquivo ao lado e entao no lugar: o app morto a meio da escrita nao estraga o jogo)
+        File.WriteAllBytes(Arquivo + ".tmp", dados);
+        File.Move(Arquivo + ".tmp", Arquivo, true);
     }
 
     // TprepareGameDlg.FormShow (4:21dd): a gravacao automatica (Opcoes > Gravar, DS:2B3C):

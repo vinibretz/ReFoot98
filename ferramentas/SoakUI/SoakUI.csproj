@@ -13,4 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\RetroFoot.App\RetroFoot.App.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../TrocaDoGoleiro.cs" Link="TrocaDoGoleiro.cs" />
+  </ItemGroup>
 </Project>

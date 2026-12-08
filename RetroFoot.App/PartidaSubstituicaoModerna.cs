@@ -34,12 +34,16 @@ sealed class SubstituicaoModerna : UserControl
     readonly ListaM _listaLances;
     readonly ListaM? _listaTit, _listaRes;
     readonly BotaoM? _substituir;
-    readonly TextBlock? _restantes;
+    readonly TextBlock? _restantes, _dica;
+    readonly BotaoM _continuar;
     readonly Chip? _amarelos;
     readonly Chip _vermelhos, _lesoes;
     readonly Bitmap?[] _logos = new Bitmap?[2];
     readonly Color[] _fundos = new Color[2], _letras = new Color[2];
     bool _pode;
+
+    // a troca obrigatoria do goleiro expulso (TelaSubstituicao nao fecha com ela pendente)
+    internal bool Falta => TelaSubstituicao.FaltaGoleiro(_e, _tit, _res, _motivo);
 
     public SubstituicaoModerna(JogoAtual jg, int lado, int motivo, Opcoes op, bool cartoesAmarelos, bool completa, bool pode)
     {
@@ -150,10 +154,10 @@ sealed class SubstituicaoModerna : UserControl
         }
         Width = largura;
 
-        var continuar = new BotaoM(Idioma.T("Continuar"), !completa || !pode);
-        continuar.Clique += Fechar;
-        Control? dica = completa && pode ? PM.Rotulo(Idioma.T("Escolha quem sai e quem entra · S substitui · Enter continua"), 12, PM.Fraco) : null;
-        var rodape = PM.Rodape(dica, continuar);
+        _continuar = new BotaoM(Idioma.T("Continuar"), !completa || !pode);
+        _continuar.Clique += Fechar;
+        _dica = completa && pode ? PM.Rotulo("", 12, PM.Fraco) : null;
+        var rodape = PM.Rodape(_dica, _continuar);
         var dp = new DockPanel();
         DockPanel.SetDock(cabeca, Dock.Top);
         dp.Children.Add(cabeca);
@@ -251,8 +255,14 @@ sealed class SubstituicaoModerna : UserControl
     {
         if (_listaTit == null || _listaRes == null || _substituir == null || _restantes == null) return;
         bool ok = _pode && _listaTit.Sel >= 0 && _listaTit.Sel < _tit.Count && _listaRes.Sel >= 0 && _listaRes.Sel < _res.Count
-            && TelaSubstituicao.PodeTrocar(_tit[_listaTit.Sel], _res[_listaRes.Sel], _motivo);
+            && TelaSubstituicao.PodeTrocar(_tit[_listaTit.Sel], _res[_listaRes.Sel], _motivo, Falta);
         _substituir.Habilitado = ok;
+        _continuar.Habilitado = !Falta;
+        if (_dica != null)
+        {
+            _dica.Text = Idioma.T(Falta ? TelaSubstituicao.AvisoGoleiro : "Escolha quem sai e quem entra · S substitui · Enter continua");
+            _dica.Foreground = Falta ? PM.Vermelho : PM.Fraco;
+        }
         int n = Mem.Substituicoes(_e);
         if (n <= 0 && _pode) { _pode = false; _listaTit.Habilitado = _listaRes.Habilitado = false; _substituir.IsVisible = false; }
         _restantes.Text = !_pode && n > 0 ? Idioma.T("Substituições só ao intervalo") : n == 1 ? Idioma.T("1 substituição restante") : Idioma.T("{0} substituições restantes", n);

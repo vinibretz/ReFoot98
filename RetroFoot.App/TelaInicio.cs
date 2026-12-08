@@ -985,7 +985,7 @@ public sealed partial class TelaInicio : UserControl
                     seguir.Wait();
                 };
             Online.Sinal(null);   // (o HostOnline manda o sinal de vida daqui em diante)
-            Online.ManterVivo?.Invoke(true);
+            Online.ManterVivo?.Invoke(true, true);
             // (modo amigo: o app fechado no meio do jogo apaga a sala; os amigos sao desconectados)
             Action? aoFechar = null;
             if (online.ModoAmigo)
@@ -994,8 +994,8 @@ public sealed partial class TelaInicio : UserControl
                 aoFechar = () => { try { Task.Run(() => salaAmigo.Apagar()).Wait(3000); } catch { } };
                 App.Fechando += aoFechar;
             }
-            sessao.Saiu += () => { if (aoFechar != null) App.Fechando -= aoFechar; host.Dispose(); Online.ManterVivo?.Invoke(false); };
-            sessao.Erro += _ => { host.Dispose(); Online.ManterVivo?.Invoke(false); };
+            sessao.Saiu += () => { if (aoFechar != null) App.Fechando -= aoFechar; host.Dispose(); Online.ManterVivo?.Invoke(false, true); };
+            sessao.Erro += _ => { host.Dispose(); Online.ManterVivo?.Invoke(false, true); };
         }
         sessao.Saiu += () =>
         {

@@ -42,10 +42,10 @@ Roda no Linux, no Windows e (em desenvolvimento) no Android.
 
 | Sistema | |
 |---|---|
-| 🐧 Linux (x64) | [Baixar v0.2.11 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.11-beta/refoot98-0.2.11-beta-linux-x64.tar.gz) |
-| 🪟 Windows (x64) | [Baixar v0.2.11 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.11-beta/refoot98-0.2.11-beta-windows-x64.zip) |
+| 🐧 Linux (x64) | [Baixar v0.2.12 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.12-beta/refoot98-0.2.12-beta-linux-x64.tar.gz) |
+| 🪟 Windows (x64) | [Baixar v0.2.12 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.12-beta/refoot98-0.2.12-beta-windows-x64.zip) |
 | 🍎 macOS | em breve... |
-| 🤖 Android | [Baixar v0.2.11 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.11-beta/refoot98-0.2.11-beta-android.apk) |
+| 🤖 Android | [Baixar v0.2.12 beta](https://github.com/vinibretz/ReFoot98/releases/download/v0.2.12-beta/refoot98-0.2.12-beta-android.apk) |
 
 ### Como instalar
 

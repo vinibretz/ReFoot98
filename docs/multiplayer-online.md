@@ -47,6 +47,10 @@ prontos ("Jogador 1 PRONTO · Jogador 2 AGUARDANDO…").
 - **Lesão, goleiro expulso, batedor de pênalti:** a janela abre no aparelho do dono do time; os
   outros aguardam. Sem troca possível (substituições esgotadas, banco vazio ou, na lesão, ninguém
   no banco que possa entrar), a janela não abre e o jogo segue (`Sessao`, gancho `Substituicao`).
+  Com o goleiro expulso e um goleiro no banco, a janela só fecha com ele em campo
+  (`TelaSubstituicao.FaltaGoleiro`) ou no prazo: 30 s no host e 2 s antes no convidado, para as
+  trocas já feitas chegarem a tempo. Acabou o prazo sem a troca: o host põe o goleiro do banco, como
+  nos times do computador (sai o último titular da lista, em geral um atacante).
 - **Pedido de aumento, convite para outro clube, patrocínio:** perguntados ao dono do time. O
   pedido de aumento e os leilões dos times do computador vêm **logo depois da rodada**, antes de
   os técnicos prepararem (`Mundo.Online`: a CPU prepara primeiro, depois os humanos), para nada
@@ -163,10 +167,30 @@ prontos ("Jogador 1 PRONTO · Jogador 2 AGUARDANDO…").
   técnico num aparelho; com a sala cheia, ninguém mais entra.
 - Retrato de ~70–230 KB por rodada, comprimido: folgado no plano gratuito.
 
+## Quedas de rede
+
+- **Identidade.** O `IdentidadeFirebase` só cria outra identidade quando o servidor diz que a atual
+  não existe mais. Prazo esgotado, 429, 5xx ou resposta estranha são falhas passageiras: com outra
+  identidade o jogador perde a vaga e o time. Um 401 "Permission denied" são as regras, não o token.
+- **Host sem rede.** O motor não para: fica a última lista dos jogadores, o retrato que não foi é
+  mandado de novo na preparação e o tempo sem rede não conta como ausência dos outros. Se outro
+  assumiu (`/host` mudou), o motor sai como quem passou o host e o aparelho vira convidado.
+- **Gravação.** A cada retrato o host grava o jogo no aparelho (`Sessao.GravarOnline`). No modo
+  amigo, conforme a opção Salvar e sem os amigos.
+- **O que fica no banco volta ao reconectar.** Toda ligação refeita recebe o nó inteiro de novo. Por
+  isso a preparação limpa `rodada/aoVivo`, `comecou`, `prazo`, `espera` e `leilaoAberto`, e o início
+  da partida leva a rodada e a instância do host (`JogoRemoto.DestaRodada`). Nó novo em `rodada` que
+  abra uma tela precisa do mesmo cuidado.
+- **Observar no convidado** é sempre por `_obs.Em(...)` (`Observacoes`): poucas ligações, encerradas
+  todas no `JogoRemoto.Encerrar`. Na tela, use o `Post` da classe, que ignora o que chega depois.
+- **Sair da sala** (`Sala.SairDaSala`): com o jogo começado ou sendo criado, o lugar fica guardado.
+
 ## Host no Android e troca de host
 
 O Android pausa apps em segundo plano. O host no celular roda o motor num **serviço em primeiro
 plano** (notificação "RetroFoot: jogo online em andamento") para não parar com a tela apagada.
+O convidado usa o mesmo serviço, para não cair da sala ao trocar de app. O Android 15 limita esse
+serviço a 6 h por dia em segundo plano.
 
 E para nenhuma queda derrubar o jogo, **o host passa para outro jogador**:
 

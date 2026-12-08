@@ -35,7 +35,9 @@ namespace RetroFoot.App;
 //    so por goleiro, a nao ser no motivo 3 com o goleiro reserva entrando;
 //  - substituteBtnClick (2a4f): quem sai fica fora (+0x10 = 0), quem entra titular e soma 1
 //    jogo no historial (+0x17); a lista dos titulares e reordenada; forca dos setores
-//    (3:397d) e uma substituicao a menos. A janela continua aberta (Continuar fecha).
+//    (3:397d) e uma substituicao a menos. A janela continua aberta (Continuar fecha);
+//  - goleiro expulso (3) com um goleiro no banco e substituicoes: so ele pode entrar, e a janela
+//    nao fecha (Continuar, Enter, Esc, X, Voltar) antes disso (FaltaGoleiro).
 public sealed class TelaSubstituicao : UserControl
 {
     public event Action? Fechou;
@@ -51,6 +53,7 @@ public sealed class TelaSubstituicao : UserControl
     readonly Lista? _listaTit, _listaRes;
     readonly Botao? _substituir;
     readonly Botao _continuar = null!;
+    readonly Etiqueta? _aviso;
     bool _fechou;
 
     // ClientWidth do DFM; a altura (2006): Top + Height do quadro + a altura do titulo + 5 (a
@@ -141,6 +144,11 @@ public sealed class TelaSubstituicao : UserControl
             _listaTit.Clique += _ => Atualizar();
             _listaRes.Clique += _ => Atualizar();
             _substituir.Clique += Substituir;
+            // (a esquerda do Substituir, por baixo do banco)
+            _aviso = j.Por(new Etiqueta { Cor = letra }, 256, 176 + 128, 104, 64);
+            Atualizar();
+            _substituir.IsVisible = pode;
+            _listaTit.Habilitado = _listaRes.Habilitado = pode;
         }
 
         Lances();
@@ -186,8 +194,10 @@ public sealed class TelaSubstituicao : UserControl
     {
         if (_listaTit == null || _listaRes == null || _substituir == null) return;
         bool ok = _listaTit.Sel >= 0 && _listaTit.Sel < _tit.Count && _listaRes.Sel >= 0 && _listaRes.Sel < _res.Count;
-        if (ok) ok = PodeTrocar(_tit[_listaTit.Sel], _res[_listaRes.Sel], _motivo);
+        if (ok) ok = PodeTrocar(_tit[_listaTit.Sel], _res[_listaRes.Sel], _motivo, Falta);
         _substituir.Habilitado = ok;
+        _continuar.Habilitado = !Falta;
+        _aviso?.Mudar(Falta ? Idioma.T(AvisoGoleiro) : "");
         _substituir.IsVisible = Mem.Substituicoes(_e) > 0;
         _listaTit.Habilitado = _listaRes.Habilitado = _substituir.IsVisible;
     }
@@ -207,11 +217,30 @@ public sealed class TelaSubstituicao : UserControl
     }
 
     // seg02:2905: goleiro so por goleiro, a nao ser no motivo 3 com o goleiro reserva entrando
-    internal static bool PodeTrocar(SJogador sai, SJogador entra, int motivo)
+    // (falta: FaltaGoleiro, so o goleiro entra; sai null: ainda nao escolhido)
+    internal static bool PodeTrocar(SJogador? sai, SJogador entra, int motivo, bool falta)
     {
+        if (falta && entra.Posicao != 0) return false;
+        if (sai == null) return true;
         bool gTit = sai.Posicao == 0, gRes = entra.Posicao == 0;
         return gTit == gRes || (motivo == 3 && gRes);
     }
+
+    // o goleiro foi expulso e ha um no banco que pode entrar: a troca e obrigatoria. Sem goleiro no
+    // banco ou sem substituicoes nao ha o que fazer, e o jogo segue. (Pelas listas da janela, e nao
+    // pelo elenco: no convidado do online a copia ao vivo pode mudar com a janela aberta)
+    internal static bool FaltaGoleiro(SEquipa e, List<SJogador> tit, List<SJogador> res, int motivo) =>
+        motivo == 3 && Mem.Substituicoes(e) > 0 && tit.Count > 0
+        && !tit.Exists(p => p.Posicao == 0) && res.Exists(p => p.Posicao == 0);
+
+    internal const string AvisoGoleiro = "Ponha em campo o guarda-redes do banco para continuar";
+
+    bool Falta => Content switch
+    {
+        SubstituicaoCelular c => c.Falta,
+        SubstituicaoModerna m => m.Falta,
+        _ => FaltaGoleiro(_e, _tit, _res, _motivo),
+    };
 
     // seg02:2a4f: quem sai fica fora, quem entra titular (+1 jogo); listas, setores e +0x4D
     internal static void Trocar(SEquipa e, List<SJogador> tit, List<SJogador> res, SJogador sai, SJogador entra)
@@ -229,7 +258,7 @@ public sealed class TelaSubstituicao : UserControl
 
     void Fechar()
     {
-        if (_fechou) return;
+        if (_fechou || Falta) return;
         _fechou = true;
         Fechou?.Invoke();
     }

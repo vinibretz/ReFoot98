@@ -1,2 +1,3 @@
 # as janelas da partida no celular (PartidaCelularJanelas.cs)
 Toque em quem sai e depois em quem entra	Toque em quem sai e depois em quem entra
+Ponha em campo o guarda-redes do banco para continuar	Coloque em campo o goleiro do banco para continuar

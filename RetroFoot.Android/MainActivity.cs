@@ -16,7 +16,8 @@ namespace RetroFoot.Android;
     Icon = "@drawable/icon",
     MainLauncher = true,
     ScreenOrientation = ScreenOrientation.FullUser,
-    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode
+        | ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.Navigation)]
 public class MainActivity : AvaloniaMainActivity
 {
     // ao voltar ao app (depois de outro app por cima, ou do Android refazer a superficie), a
@@ -41,7 +42,9 @@ public class MainActivity : AvaloniaMainActivity
     {
         // o app terminando (o Sair, ou o app fechado pelo usuario): o jogo com amigo apaga a sala
         if (IsFinishing) RetroFoot.App.App.AvisarFechando();
+        bool fechou = IsFinishing;
         base.OnDestroy();
+        if (fechou) ServicoOnline.AppFechado(this);
     }
 
     protected override void OnPause()

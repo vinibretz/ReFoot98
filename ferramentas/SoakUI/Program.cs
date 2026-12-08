@@ -158,6 +158,8 @@ static class Programa
                 janela.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
                 janela.KeyRelease(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
             }
+            // o goleiro expulso: a janela so fecha com o goleiro do banco em campo
+            TrocaDoGoleiro.Fazer((camadaDialogo.GetValue(sessao) as Grid)!.Children.LastOrDefault()?.Tag);
             // na tela da equipa sem dialogos: Seleccionar > Automatico (A) e Jogar (Enter)
             if (e.StartsWith("tela=TelaEquipa") && e.Contains("dialogos=[]"))
             {

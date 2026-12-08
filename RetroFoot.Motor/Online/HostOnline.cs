@@ -50,7 +50,7 @@ public sealed class HostOnline : IDisposable
     // a tela da equipa do host (na thread da interface): termina quando ele marca PRONTO
     // (true = o host saiu do jogo). null: o host prepara no automatico
     public Func<Equipa, Jogo?, Task<bool>>? PrepararLocal;
-    bool _sair;
+    volatile bool _sair, _fechado;
     // avisos para a tela do host (quem esta pronto)
     public event Action<IReadOnlyList<JogadorSala>>? JogadoresMudaram;
 
@@ -67,6 +67,8 @@ public sealed class HostOnline : IDisposable
         // (fora da preparacao o motor esta jogando: os comandos sao recusados na hora, sem fila)
         _observando.Add(sala.B.Observar($"{sala.Raiz}/comandos", (c, v) => { if (_naBarreira) _fila.Add(() => Comandos(c, v)); else Comandos(c, v); }));
         _observando.Add(sala.B.Observar($"{sala.Raiz}/respostas", Respostas));
+        // outro assumiu o host enquanto este aparelho estava sem rede
+        _observando.Add(sala.B.Observar($"{sala.Raiz}/host", (c, v) => { if (c == "/" && (string?)v is { Length: > 0 } u && u != sala.Uid) PerdeuOPosto(u); }));
         // os pedidos para entrar (a qualquer hora, nao so na preparacao)
         _observando.Add(sala.B.Observar($"{sala.Raiz}/jogadores", (_, _) => _ = VerPedidos()));
         // (fora da preparacao e da rodada, so recusa; na rodada, parar/trocar/retomar vao para a
@@ -85,7 +87,37 @@ public sealed class HostOnline : IDisposable
 
     async Task Vida()
     {
-        try { await _sala.SinalDeVida(); } catch { }
+        try { await _sala.SinalDeVida(); Rede(true); } catch { Rede(false); }
+    }
+
+    // ---------------------------------------------------------------- sem rede
+    // Uma oscilacao da rede do host nao para o motor: a lista dos jogadores fica a ultima lida, o
+    // retrato que nao foi e mandado de novo (na barreira) e o tempo sem rede nao conta como ausencia
+    // dos outros. Se outro assumiu o host nesse meio, o motor daqui sai como quem passou o host.
+    DateTime? _semRede;
+
+    void Rede(bool ok)
+    {
+        lock (_vistos)
+        {
+            if (!ok) { _semRede ??= DateTime.UtcNow; return; }
+            if (_semRede is not { } desde) return;
+            _semRede = null;
+            var parado = DateTime.UtcNow - desde;
+            foreach (var (uid, v) in _vistos.ToList()) _vistos[uid] = (v.Visto, v.Quando + parado);
+        }
+    }
+
+    void PerdeuOPosto(string uid)
+    {
+        lock (_vistos)
+        {
+            if (Passou) return;
+            Passou = true;
+        }
+        _sair = true;
+        HostPassado?.Invoke(uid);
+        _fila.Add(() => { });   // (acorda a barreira)
     }
 
     // um time humano que nao e o do host (de outro aparelho, mesmo que o dono tenha saido): as
@@ -98,7 +130,21 @@ public sealed class HostOnline : IDisposable
 
     void AtualizarJogadores()
     {
-        var l = _sala.Jogadores().GetAwaiter().GetResult();
+        List<JogadorSala> l;
+        // (sem nenhuma lista ainda, o motor nao sabe de quem e cada time: tenta ate conseguir)
+        while (true)
+        {
+            try { l = _sala.Jogadores().GetAwaiter().GetResult(); break; }
+            catch
+            {
+                Rede(false);
+                if (_jogadores.Count > 0 || _sair || _fechado) return;
+                Thread.Sleep(1000);
+            }
+        }
+        Rede(true);
+        // (a sala apagada por outro: fica a ultima lista)
+        if (l.Count == 0 && _jogadores.Count > 0) return;
         _jogadores = l.ToDictionary(x => x.Uid);
         JogadoresMudaram?.Invoke(l);
     }
@@ -110,7 +156,7 @@ public sealed class HostOnline : IDisposable
     {
         if (_jogadores.Count == 0) AtualizarJogadores();
         string id = Id(_j.M, jogo);
-        if (id != Rodada) Barreira(e, jogo, id);
+        if (id != Rodada && !_sair) Barreira(e, jogo, id);
         if (_sair)
         {
             // (o modo amigo: o save volta a ser single player antes de gravar)
@@ -160,6 +206,7 @@ public sealed class HostOnline : IDisposable
         foreach (var j in _jogadores.Values.Where(x => x.Uid != _sala.Uid && x.Estado == Estados.Pronto))
             try { _sala.B.Atualizar($"{_sala.Raiz}/jogadores/{j.Uid}", new JsonObject { ["estado"] = Estados.Preparando }).GetAwaiter().GetResult(); } catch { }
         AtualizarJogadores();
+        _limpar = true;
         Publicar(e, jogo);
         try { _sala.MarcarFase(Fases.Jogando).GetAwaiter().GetResult(); } catch { }
         if (!_localPronto && TimeDoHost is ushort t && _j.M.Equipa(t) is { } minha)
@@ -169,7 +216,7 @@ public sealed class HostOnline : IDisposable
             _naInterface(() => PrepararLocal!(minha, jogoDele).ContinueWith(t => _fila.Add(() =>
             {
                 _localPronto = true;
-                _sair = t.IsCompletedSuccessfully && t.Result;
+                _sair |= t.IsCompletedSuccessfully && t.Result;
                 if (!_sair) _ = _sala.MudarEstado(Estados.Pronto, Rodada);
             })));
         }
@@ -188,6 +235,7 @@ public sealed class HostOnline : IDisposable
                 // (no modo amigo, quem chegou recebe o jogo com o time dele)
                 if (ModoAmigo && _ultimo.E != null && _jogadores.Values.Count(x => x.Equipa != 0) != antes) Publicar(_ultimo.E, _ultimo.Jogo);
             }
+            if (_publicarDeNovo is { } quando && DateTime.UtcNow >= quando && _ultimo.E != null) Publicar(_ultimo.E, _ultimo.Jogo);
             ConferirPrazo();
             // (as vendas e compras do host, na tela dele: o aviso para os outros na hora)
             _naInterface(ConferirTransferencias);
@@ -259,8 +307,11 @@ public sealed class HostOnline : IDisposable
     bool Ausente(JogadorSala j)
     {
         if (j.Estado is Estados.Saiu or Estados.Desistiu or Estados.Expulso or Estados.Pedindo) return true;
-        if (!_vistos.TryGetValue(j.Uid, out var v) || v.Visto != j.Visto) { _vistos[j.Uid] = (j.Visto, DateTime.UtcNow); return false; }
-        return DateTime.UtcNow - v.Quando > PrazoAusente;
+        lock (_vistos)
+        {
+            if (!_vistos.TryGetValue(j.Uid, out var v) || v.Visto != j.Visto) { _vistos[j.Uid] = (j.Visto, DateTime.UtcNow); return false; }
+            return (_semRede ?? DateTime.UtcNow) - v.Quando > PrazoAusente;
+        }
     }
 
     // ---------------------------------------------------------------- o time de cada um
@@ -311,7 +362,7 @@ public sealed class HostOnline : IDisposable
             foreach (var uid in _pedidosVistos.Keys)
                 if (!pedindo.Contains(uid)) _pedidosVistos.TryRemove(uid, out _);
             foreach (var j in l)
-                if (pedindo.Contains(j.Uid) && _pedidosVistos.TryAdd(j.Uid, 0)) PedidoDeEntrada?.Invoke(j);
+                if (pedindo.Contains(j.Uid) && PedidoDeEntrada is { } perguntar && _pedidosVistos.TryAdd(j.Uid, 0)) perguntar(j);
         }
         catch { }
     }
@@ -504,18 +555,47 @@ public sealed class HostOnline : IDisposable
     public event Action<JogadorSala, bool>? Mudou;
 
     // o retrato do jogo parado na equipa e (o motor esta parado; o estado nao muda debaixo)
-    void Publicar(Equipa e, Jogo? jogo)
+    // false: a rede falhou (vai de novo na barreira)
+    bool Publicar(Equipa e, Jogo? jogo)
     {
         Retrato r = null!;
         _naInterface(() => r = _j.Fotografar(e, jogo));
         _versao++;
-        _sala.B.Gravar($"{_sala.Raiz}/retrato", new JsonObject
-        {
-            ["rodada"] = Rodada, ["versao"] = _versao, ["host"] = _instancia, ["dados"] = Convert.ToBase64String(r.Bytes()),
-        }).GetAwaiter().GetResult();
         _ultimo = (e, jogo);
+        try { Publicando?.Invoke(r); } catch (Exception ex) { Console.Error.WriteLine("gravar: " + ex.Message); }
+        try
+        {
+            // (a partida, o prazo e as esperas da rodada que acabou, ou de um host que caiu: quem
+            // reconectasse na preparacao os receberia de novo, por cima do time)
+            if (_limpar)
+            {
+                _sala.B.Atualizar($"{_sala.Raiz}/rodada", new JsonObject { ["aoVivo"] = null, ["comecou"] = null, ["prazo"] = null, ["espera"] = null, ["leilaoAberto"] = null }).GetAwaiter().GetResult();
+                if (!_perguntasLimpas)
+                    foreach (var uid in _jogadores.Keys) _sala.B.Gravar($"{_sala.Raiz}/perguntas/{uid}", null).GetAwaiter().GetResult();
+                _perguntasLimpas = true;
+                _limpar = false;
+            }
+            _sala.B.Gravar($"{_sala.Raiz}/retrato", new JsonObject
+            {
+                ["rodada"] = Rodada, ["versao"] = _versao, ["host"] = _instancia, ["dados"] = Convert.ToBase64String(r.Bytes()),
+            }).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("publicar: " + ex.Message);
+            _publicarDeNovo = DateTime.UtcNow.AddSeconds(2);
+            return false;
+        }
+        _publicarDeNovo = null;
         Resumir(jogo);
+        return true;
     }
+
+    bool _limpar, _perguntasLimpas;
+    DateTime? _publicarDeNovo;
+    // o jogo parado na preparacao, a cada retrato (na thread do motor, antes de ir para a rede): o
+    // aplicativo grava no aparelho, para uma queda do host nao perder as rodadas jogadas
+    public event Action<Retrato>? Publicando;
 
     // o resumo da sala para a lista das salas de cada um: o ano e a rodada (info) e o time e a
     // divisao de cada tecnico (jogadores/<uid>); so quando muda
@@ -624,7 +704,11 @@ public sealed class HostOnline : IDisposable
         _naRodada = true;
         while (_filaAoVivo.TryTake(out _)) { }
         ConferirTransferencias();
-        Enviar($"{_sala.Raiz}/rodada/aoVivo", new JsonObject { ["rodada"] = Rodada, ["inicio"] = _emissor.Inicio(_j, titulo, jn) });
+        // (de que rodada e de que host: quem reconecta sabe se ainda vale)
+        var inicio = _emissor.Inicio(_j, titulo, jn);
+        inicio["rodada"] = Rodada;
+        inicio["host"] = _instancia;
+        Enviar($"{_sala.Raiz}/rodada/aoVivo", new JsonObject { ["rodada"] = Rodada, ["inicio"] = inicio });
     }
 
     // (o host na velocidade dele: com a rede atrasada, o minuto nao vai e o proximo leva tudo o que
@@ -1053,12 +1137,11 @@ public sealed class HostOnline : IDisposable
     public void PassarHost(string uid) => _fila.Add(() =>
     {
         if (!_naBarreira || _ultimo.E == null || uid == _sala.Uid || !_jogadores.ContainsKey(uid)) return;
-        Publicar(_ultimo.E, _ultimo.Jogo);
+        if (Passou || !Publicar(_ultimo.E, _ultimo.Jogo)) return;
         try { _sala.B.Gravar($"{_sala.Raiz}/host", JsonValue.Create(uid)).GetAwaiter().GetResult(); }
         catch { return; }
-        _sair = true;
-        Passou = true;
-        HostPassado?.Invoke(uid);
+        // (o aviso do banco, a mudanca do host, pode ter chegado antes)
+        PerdeuOPosto(uid);
     });
 
     // este aparelho passou o host (o motor saiu por isso, nao porque o host saiu do jogo)
@@ -1066,6 +1149,7 @@ public sealed class HostOnline : IDisposable
 
     public void Dispose()
     {
+        _fechado = true;
         _envios.CompleteAdding();
         _vida.Dispose();
         foreach (var o in _observando) o.Dispose();
